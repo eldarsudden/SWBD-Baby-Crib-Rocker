@@ -117,8 +117,10 @@ async def test_timeout_clears_stale_state(transport, monkeypatch):
     peripheral.disconnect.assert_awaited_once()
 
 
-async def test_ambiguous_command_not_replayed(transport):
+@pytest.mark.parametrize("persistent", [True, False])
+async def test_ambiguous_command_not_replayed(transport, persistent):
     client, peripheral, connect, _, _ = transport
+    client._persistent_connection = persistent
     peripheral.fail_command = True
     with pytest.raises(BleakError):
         await client.async_set_field("enabled", False)
@@ -195,4 +197,121 @@ async def test_invalid_notification_does_not_replace_state(transport):
     peripheral.notify(peripheral.char, bytearray(b"bad"))
     assert client.state == original
     assert changed.call_count == 1
+    await client.async_stop()
+
+
+async def test_on_demand_releases_connection_after_poll_and_full_command(transport):
+    client, peripheral, connect, changed, lost = transport
+    client._persistent_connection = False
+    assert await client.async_update() == RockerState.parse(frame())
+    assert peripheral.writes == [QUERY]
+    assert not peripheral.is_connected
+    assert client.state is None
+    notify = peripheral.notify
+    notify(peripheral.char, bytearray(frame(a=2)))
+    assert changed.call_count == 1
+
+    state = await client.async_set_field("speed", 6)
+    assert state.speed == 6
+    assert len(peripheral.writes) == 3
+    assert peripheral.writes[1] == QUERY
+    assert connect.await_count == peripheral.disconnect.await_count == 2
+    assert not peripheral.is_connected
+    lost.assert_not_called()
+    await client.async_stop()
+    assert peripheral.disconnect.await_count == 2
+
+
+async def test_on_demand_commands_do_not_overlap_cleanup(transport):
+    client, peripheral, connect, _, lost = transport
+    client._persistent_connection = False
+    disconnect_started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocked_disconnect():
+        disconnect_started.set()
+        await release.wait()
+        await peripheral._disconnect()
+
+    peripheral.disconnect.side_effect = blocked_disconnect
+    first = asyncio.create_task(client.async_set_field("hours", 4))
+    await disconnect_started.wait()
+    second = asyncio.create_task(client.async_set_field("minutes", 50))
+    await asyncio.sleep(0)
+    assert connect.await_count == 1
+    assert len(peripheral.writes) == 2
+    release.set()
+    assert (await first).timer != 290
+    assert (await second).timer == 290
+    assert connect.await_count == peripheral.disconnect.await_count == 2
+    lost.assert_not_called()
+    await client.async_stop()
+
+
+@pytest.mark.parametrize("persistent", [True, False])
+async def test_failed_release_blocks_new_session(transport, persistent):
+    client, peripheral, connect, _, lost = transport
+    client._persistent_connection = persistent
+    peripheral.disconnect.side_effect = BleakError("release failed")
+    if persistent:
+        await client.async_update()
+        await peripheral._disconnect()
+        lost.assert_called_once()
+    else:
+        with pytest.raises(BleakError, match="release failed"):
+            await client.async_update()
+    with pytest.raises(BleakError, match="release failed"):
+        await client.async_update()
+    assert connect.await_count == 1
+    peripheral.disconnect.side_effect = peripheral._disconnect
+    await client.async_update()
+    assert connect.await_count == 2
+    await client.async_stop()
+
+
+async def test_cancellation_during_on_demand_release_keeps_cleanup_running(transport):
+    client, peripheral, connect, _, lost = transport
+    client._persistent_connection = False
+    disconnect_started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocked_disconnect():
+        disconnect_started.set()
+        await release.wait()
+        await peripheral._disconnect()
+
+    peripheral.disconnect.side_effect = blocked_disconnect
+    first = asyncio.create_task(client.async_update())
+    await disconnect_started.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    second = asyncio.create_task(client.async_update())
+    await asyncio.sleep(0)
+    assert connect.await_count == 1
+    release.set()
+    await second
+    assert connect.await_count == peripheral.disconnect.await_count == 2
+    lost.assert_not_called()
+    await client.async_stop()
+
+
+async def test_shutdown_rejects_late_operations(transport):
+    client, _, connect, _, _ = transport
+    await client.async_stop()
+    with pytest.raises(BleakError, match="stopped"):
+        await client.async_update()
+    connect.assert_not_awaited()
+
+
+async def test_on_demand_timeout_releases_connection(transport, monkeypatch):
+    client, peripheral, connect, _, lost = transport
+    client._persistent_connection = False
+    peripheral.silent = True
+    monkeypatch.setattr(module, "STATE_TIMEOUT", 0.01)
+    with pytest.raises(TimeoutError):
+        await client.async_update()
+    assert connect.await_count == peripheral.disconnect.await_count == 1
+    assert not peripheral.is_connected
+    lost.assert_not_called()
     await client.async_stop()

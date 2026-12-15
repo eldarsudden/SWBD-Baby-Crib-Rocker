@@ -24,6 +24,17 @@
       "no_devices_found": "No SWBD rockers found. Turn on the rocker and check that Home Assistant has a working Bluetooth adapter within range."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Bluetooth connection",
+        "description": "A persistent connection occupies a Bluetooth adapter or proxy slot. When disabled, disconnect after each poll or command and its readback. Polling continues every 30 seconds; commands may take longer. Notifications are only received while connected. Saving automatically reloads the integration.",
+        "data": {
+          "persistent_connection": "Persistent BLE connection"
+        }
+      }
+    }
+  },
   "entity": {
     "switch": {
       "enabled": {

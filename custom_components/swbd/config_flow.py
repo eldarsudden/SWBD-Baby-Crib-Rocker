@@ -5,15 +5,21 @@ from typing import Any
 import probatio as vol
 from bleak.exc import BleakError
 from homeassistant.components import bluetooth
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlowWithReload
 from homeassistant.const import CONF_ADDRESS
+from homeassistant.core import callback
 
 from .client import SwbdClient
-from .const import DOMAIN, MODELS
+from .const import DEFAULT_PERSISTENT_CONNECTION, DOMAIN, MODELS, OPT_PERSISTENT_CONNECTION
 
 
 class SwbdConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry):
+        return SwbdOptionsFlow()
 
     def __init__(self) -> None:
         self._devices: dict[str, bluetooth.BluetoothServiceInfoBleak] = {}
@@ -25,13 +31,15 @@ class SwbdConfigFlow(ConfigFlow, domain=DOMAIN):
             address,
             lambda state: None,
             lambda: None,
+            persistent_connection=False,
         )
         try:
-            await client.async_update()
+            try:
+                await client.async_update()
+            finally:
+                await client.async_stop()
         except (BleakError, TimeoutError, OSError, ValueError):
             return False
-        finally:
-            await client.async_stop()
         return True
 
     async def async_step_bluetooth(
@@ -97,6 +105,29 @@ class SwbdConfigFlow(ConfigFlow, domain=DOMAIN):
                             for address, info in self._devices.items()
                         }
                     )
+                }
+            ),
+        )
+
+
+class SwbdOptionsFlow(OptionsFlowWithReload):
+    """Choose whether to retain the Bluetooth connection between operations."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            options = dict(self.config_entry.options)
+            options[OPT_PERSISTENT_CONNECTION] = user_input[OPT_PERSISTENT_CONNECTION]
+            return self.async_create_entry(title="", data=options)
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        OPT_PERSISTENT_CONNECTION,
+                        default=self.config_entry.options.get(
+                            OPT_PERSISTENT_CONNECTION, DEFAULT_PERSISTENT_CONNECTION
+                        ),
+                    ): bool,
                 }
             ),
         )

@@ -1,7 +1,7 @@
 """Use actual HA config entries, config flows, coordinator, and entity classes."""
 
 from types import MappingProxyType, SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from bleak.exc import BleakError
@@ -129,7 +129,7 @@ async def test_validation_always_closes_client(flow, monkeypatch):
     transport = SimpleNamespace(
         async_update=AsyncMock(side_effect=BleakError("offline")), async_stop=AsyncMock()
     )
-    monkeypatch.setattr(flow_module, "SwbdClient", lambda *a: transport)
+    monkeypatch.setattr(flow_module, "SwbdClient", lambda *a, **kw: transport)
     assert await flow._validate(ADDRESS) is False
     transport.async_stop.assert_awaited_once()
 
@@ -274,3 +274,63 @@ async def test_setup_failure_closes_connection(hass, entry, monkeypatch):
     with pytest.raises(ConfigEntryNotReady):
         await async_setup_entry(hass, entry)
     stop.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "saved", [{}, {"persistent_connection": False}, {"persistent_connection": True}]
+)
+async def test_options_default_and_reload(hass, entry, saved):
+    current = SimpleNamespace(options={"unrelated": "keep", **saved})
+    hass.config_entries.async_get_known_entry = MagicMock(return_value=current)
+    options = SwbdConfigFlow.async_get_options_flow(entry)
+    options.hass, options.handler = hass, entry.entry_id
+    result = await options.async_step_init()
+    assert result["type"] is FlowResultType.FORM
+    assert result["data_schema"]({}) == {
+        "persistent_connection": saved.get("persistent_connection", True)
+    }
+    result = await options.async_step_init({"persistent_connection": False})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {"unrelated": "keep", "persistent_connection": False}
+    assert options.automatic_reload is True
+
+
+@pytest.mark.parametrize(
+    "saved", [{}, {"persistent_connection": False}, {"persistent_connection": True}]
+)
+async def test_coordinator_connection_option(hass, entry, saved):
+    hass.config_entries._entries[entry.entry_id] = entry
+    hass.config_entries.async_update_entry(entry, options=saved)
+    coordinator = SwbdCoordinator(hass, entry)
+    assert coordinator.persistent_connection is saved.get("persistent_connection", True)
+    assert coordinator.client._persistent_connection is coordinator.persistent_connection
+    await coordinator.async_shutdown()
+
+
+async def test_on_demand_poll_keeps_entities_available(hass, entry, monkeypatch):
+    from custom_components.swbd import client as client_module
+
+    from .test_client import Peripheral
+
+    hass.config_entries._entries[entry.entry_id] = entry
+    hass.config_entries.async_update_entry(entry, options={"persistent_connection": False})
+    peripheral = Peripheral()
+
+    async def establish(*args, **kwargs):
+        peripheral.is_connected = True
+        peripheral.callback = kwargs["disconnected_callback"]
+        return peripheral
+
+    monkeypatch.setattr(client_module, "establish_connection", establish)
+    monkeypatch.setattr(
+        flow_module.bluetooth, "async_ble_device_from_address", lambda *a, **kw: object()
+    )
+    coordinator = SwbdCoordinator(hass, entry)
+    await coordinator.async_config_entry_first_refresh()
+    assert coordinator.last_update_success
+    assert not peripheral.is_connected
+    await coordinator.async_set_field("speed", 6)
+    assert coordinator.last_update_success
+    assert coordinator.data.speed == 6
+    assert not peripheral.is_connected
+    await coordinator.async_shutdown()

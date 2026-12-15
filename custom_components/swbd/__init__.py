@@ -17,6 +17,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: SwbdConfigEntry) -> bool
     if entry.data.get("local_name") not in MODEL_CONTROLS:
         raise ConfigEntryError("This SWBD model has no confirmed Bluetooth LE support")
     coordinator = SwbdCoordinator(hass, entry)
+
+    async def shutdown(event: Event) -> None:
+        await coordinator.async_shutdown()
+
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, shutdown))
     try:
         await coordinator.async_config_entry_first_refresh()
         entry.runtime_data = coordinator
@@ -30,11 +35,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: SwbdConfigEntry) -> bool
             if entity.platform == DOMAIN and entity.unique_id in unsupported_ids:
                 registry.async_remove(entity.entity_id)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
-        async def shutdown(event: Event) -> None:
-            await coordinator.async_shutdown()
-
-        entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, shutdown))
     except BaseException:
         await coordinator.async_shutdown()
         raise
