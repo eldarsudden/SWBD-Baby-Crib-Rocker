@@ -11,7 +11,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .client import SwbdClient
-from .const import DOMAIN, MODEL_CONTROLS
+from .const import DEFAULT_PERSISTENT_CONNECTION, DOMAIN, MODEL_CONTROLS, OPT_PERSISTENT_CONNECTION
 from .protocol import RockerState
 
 _LOGGER = logging.getLogger(__name__)
@@ -28,6 +28,9 @@ class SwbdCoordinator(DataUpdateCoordinator[RockerState]):
             config_entry=entry,
             update_interval=timedelta(seconds=30),
         )
+        self.persistent_connection = entry.options.get(
+            OPT_PERSISTENT_CONNECTION, DEFAULT_PERSISTENT_CONNECTION
+        )
         self.address = entry.data["address"]
         self.name = entry.title
         self.local_name = entry.data.get("local_name", "")
@@ -37,6 +40,7 @@ class SwbdCoordinator(DataUpdateCoordinator[RockerState]):
             self.name,
             self._state_received,
             self._disconnected,
+            persistent_connection=self.persistent_connection,
         )
 
     @callback
